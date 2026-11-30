@@ -1,0 +1,80 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Descomprimir proyecto
+        id: proj
+        run: |
+          set -euo pipefail
+          ZIP="$(find . -maxdepth 1 -type f -iname '*.zip' | sort -V | tail -1)"
+          if [ -z "$ZIP" ]; then echo "::error::No hay ningún .zip en la raíz del repositorio"; exit 1; fi
+          echo "Usando: $ZIP"
+          rm -rf proyecto && mkdir proyecto
+          unzip -q "$ZIP" -d proyecto
+          SETTINGS="$(find proyecto -name settings.gradle -not -path '*/build/*' -not -path '*/__MACOSX/*' | head -1)"
+          if [ -z "$SETTINGS" ]; then echo "::error::El zip no contiene un proyecto Gradle (falta settings.gradle)"; exit 1; fi
+          DIR="$(dirname "$SETTINGS")"
+          echo "Proyecto en: $DIR"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Arreglar Kotlin duplicado
+        run: |
+          F="${{ steps.proj.outputs.dir }}/app/build.gradle"
+          if grep -q 'kotlin-bom' "$F"; then
+            echo "kotlin-bom ya presente, no hace falta tocar nada"
+          else
+            echo "dependencies { implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22') }" >> "$F"
+          fi
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+          build-root-directory: ${{ steps.proj.outputs.dir }}
+
+      - name: Compilar APK
+        run: gradle assembleDebug --stacktrace
+        working-directory: ${{ steps.proj.outputs.dir }}
+
+      - name: Comprobar que existe el APK
+        run: |
+          APK="${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk"
+          ls -lh "$APK"
+          # three.js debe ir dentro del APK (modo offline)
+          unzip -l "$APK" | grep -q 'assets/libs/three.min.js' || echo "::warning::three.min.js no está en el APK: el juego lo pedirá al CDN"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Endurance24h-apk
+          path: ${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: Endurance24h-build-reports
+          path: ${{ steps.proj.outputs.dir }}/app/build/reports
+          if-no-files-found: ignore/debug/app-debug.ap
