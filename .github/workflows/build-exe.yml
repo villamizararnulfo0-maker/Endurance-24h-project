@@ -6,6 +6,7 @@ on:
     paths:
       - 'desktop/**'
       - 'app/src/main/assets/**'
+      - '*.zip'
       - '.github/workflows/build-exe.yml'
 
 permissions:
@@ -18,17 +19,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Busca desktop/package.json en el repo; si no está, lo saca del .zip que lo contenga (p. ej. ENDURANCE_24H_PC.zip)
+      - name: Localizar proyecto
+        id: proj
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG="$(find . -path '*/desktop/package.json' -not -path './proyecto/*' -not -path '*/node_modules/*' | head -1)"
+          if [ -z "$PKG" ]; then
+            ZIP=""
+            while IFS= read -r Z; do
+              if unzip -l "$Z" | grep -qE 'desktop/package\.json'; then ZIP="$Z"; fi
+            done < <(find . -maxdepth 2 -type f -iname '*.zip' -not -path './proyecto/*' | sort -V)
+            if [ -z "$ZIP" ]; then echo "::error::No encuentro desktop/package.json ni un .zip que lo contenga. Sube ENDURANCE_24H_PC.zip (o su contenido)"; exit 1; fi
+            echo "Usando: $ZIP"
+            rm -rf proyecto && mkdir proyecto
+            unzip -q "$ZIP" -d proyecto
+            PKG="$(find proyecto -path '*/desktop/package.json' -not -path '*/node_modules/*' | head -1)"
+          fi
+          DIR="$(dirname "$(dirname "$PKG")")"
+          echo "Proyecto en: $DIR"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20
 
       - name: Instalar dependencias
-        working-directory: desktop
+        working-directory: ${{ steps.proj.outputs.dir }}/desktop
         run: npm install --no-audit --no-fund
 
-      # prepare.js copia el juego a desktop/www y descarga three.js + PeerJS (modo sin internet)
       - name: Compilar .exe (portable + instalador)
-        working-directory: desktop
+        working-directory: ${{ steps.proj.outputs.dir }}/desktop
         run: npm run dist
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -37,6 +59,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Endurance24h-exe
-          path: desktop/dist/*.exe
+          path: ${{ steps.proj.outputs.dir }}/desktop/dist/*.exe
           if-no-files-found: error
           retention-days: 30
