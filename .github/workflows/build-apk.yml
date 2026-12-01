@@ -1,9 +1,10 @@
-name: Build APK
+name: Build APK (Android)
 
 on:
   push:
   workflow_dispatch:
 
+# Un solo build por rama a la vez; si subes otro commit, cancela el anterior
 concurrency:
   group: build-apk-${{ github.ref }}
   cancel-in-progress: true
@@ -18,29 +19,51 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Descomprimir proyecto
+      # Busca el proyecto Gradle (settings.gradle) en este orden: raíz del repo -> cualquier carpeta -> dentro de un .zip.
+      # Si hay varios .zip (p. ej. el de PC y el de Android) usa el que SÍ contiene settings.gradle.
+      - name: Localizar proyecto
         id: proj
+        shell: bash
         run: |
           set -euo pipefail
-          ZIP="$(find . -maxdepth 1 -type f -iname '*.zip' | sort -V | tail -1)"
-          if [ -z "$ZIP" ]; then echo "::error::No hay ningún .zip en la raíz del repositorio"; exit 1; fi
-          echo "Usando: $ZIP"
-          rm -rf proyecto && mkdir proyecto
-          unzip -q "$ZIP" -d proyecto
-          SETTINGS="$(find proyecto -name settings.gradle -not -path '*/build/*' -not -path '*/__MACOSX/*' | head -1)"
-          if [ -z "$SETTINGS" ]; then echo "::error::El zip no contiene un proyecto Gradle (falta settings.gradle)"; exit 1; fi
-          DIR="$(dirname "$SETTINGS")"
+          DIR=""
+          if [ -f settings.gradle ]; then
+            DIR="."
+          else
+            S="$(find . -name settings.gradle -not -path './proyecto/*' -not -path '*/build/*' -not -path '*/node_modules/*' | head -1)"
+            if [ -n "$S" ]; then DIR="$(dirname "$S")"; fi
+          fi
+          if [ -z "$DIR" ]; then
+            ZIP=""
+            while IFS= read -r Z; do
+              if unzip -l "$Z" | grep -qE '(^|[ /])settings\.gradle$'; then ZIP="$Z"; fi
+            done < <(find . -maxdepth 2 -type f -iname '*.zip' -not -path './proyecto/*' | sort -V)
+            if [ -z "$ZIP" ]; then echo "::error::No hay proyecto Android: sube ENDURANCE_24H_ANDROID.zip (o su contenido) al repositorio"; exit 1; fi
+            echo "Usando: $ZIP"
+            rm -rf proyecto && mkdir proyecto
+            unzip -q "$ZIP" -d proyecto
+            SETTINGS="$(find proyecto -name settings.gradle -not -path '*/build/*' -not -path '*/__MACOSX/*' | head -1)"
+            DIR="$(dirname "$SETTINGS")"
+          fi
           echo "Proyecto en: $DIR"
           echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+
+      # La firma fija vive dentro del zip: si falta, el APK no se podría instalar encima del anterior
+      - name: Comprobar keystore
+        run: |
+          if [ ! -f "${{ steps.proj.outputs.dir }}/app/endurance24h.keystore" ]; then
+            echo "::error::Falta app/endurance24h.keystore dentro del zip. Sin él cada APK tendría otra firma y Android daría conflicto de paquetes."; exit 1
+          fi
 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
-      - name: Aceptar licencias del SDK
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      # Instala cmdline-tools y acepta las licencias del SDK
+      - uses: android-actions/setup-android@v3
 
+      # Solo añade el BOM de Kotlin si el proyecto aún no lo trae (evita clases duplicadas)
       - name: Arreglar Kotlin duplicado
         run: |
           F="${{ steps.proj.outputs.dir }}/app/build.gradle"
@@ -63,6 +86,10 @@ jobs:
         run: |
           APK="${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk"
           ls -lh "$APK"
+          # Huella de la firma: debe ser SIEMPRE la misma en todos los builds
+          keytool -printcert -jarfile "$APK" | grep -i 'SHA256' || true
+          if keytool -printcert -jarfile "$APK" 2>/dev/null | grep -qi 'Android Debug'; then echo "::error::El APK está firmado con el keystore de depuración temporal; revisa app/endurance24h.keystore"; exit 1; fi
+          # three.js debe ir dentro del APK (modo offline)
           unzip -l "$APK" | grep -q 'assets/libs/three.min.js' || echo "::warning::three.min.js no está en el APK: el juego lo pedirá al CDN"
 
       - uses: actions/upload-artifact@v4
@@ -72,6 +99,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # Si algo falla, guarda los informes de Gradle para ver el motivo
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
