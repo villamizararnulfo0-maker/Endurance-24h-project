@@ -1,0 +1,62 @@
+name: Build EXE (Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'desktop/**'
+      - 'app/src/main/assets/**'
+      - '*.zip'
+      - '.github/workflows/build-exe.yml'
+
+concurrency:
+  group: build-exe-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # Si el repo solo contiene el .zip del proyecto, lo descomprime; si ya tiene la carpeta desktop/, la usa tal cual
+      - name: Localizar proyecto
+        id: proj
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f desktop/package.json ]; then DIR="."; else
+            ZIP="$(find . -maxdepth 1 -type f -iname '*.zip' | sort -V | tail -1)"
+            if [ -z "$ZIP" ]; then echo "::error::No hay desktop/ ni .zip en la raiz"; exit 1; fi
+            rm -rf proyecto && mkdir proyecto && unzip -q "$ZIP" -d proyecto
+            PKG="$(find proyecto -path '*/desktop/package.json' -not -path '*/node_modules/*' | head -1)"
+            if [ -z "$PKG" ]; then echo "::error::El zip no contiene desktop/package.json"; exit 1; fi
+            DIR="$(dirname "$(dirname "$PKG")")"
+          fi
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Instalar dependencias
+        working-directory: ${{ steps.proj.outputs.dir }}/desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Compilar .exe
+        working-directory: ${{ steps.proj.outputs.dir }}/desktop
+        run: npm run dist
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Endurance24h-exe
+          path: |
+            ${{ steps.proj.outputs.dir }}/desktop/dist/*.exe
+          if-no-files-found: error
+          retention-days: 30
