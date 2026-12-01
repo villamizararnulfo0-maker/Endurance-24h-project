@@ -61,7 +61,10 @@ jobs:
           java-version: 17
 
       # Instala cmdline-tools y acepta las licencias del SDK
+      # packages: evita que intente instalar el paquete obsoleto 'tools'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
 
       # Solo añade el BOM de Kotlin si el proyecto aún no lo trae (evita clases duplicadas)
       - name: Arreglar Kotlin duplicado
