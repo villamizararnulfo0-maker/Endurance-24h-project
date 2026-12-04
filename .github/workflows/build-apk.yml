@@ -87,7 +87,7 @@ jobs:
 
       - name: Comprobar que existe el APK
         run: |
-          APK="${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk"
+          APK="${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/Endurance-24h.apk"
           ls -lh "$APK"
           # Huella de la firma: debe ser SIEMPRE la misma en todos los builds
           keytool -printcert -jarfile "$APK" | grep -i 'SHA256' || true
@@ -98,7 +98,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Endurance24h-apk
-          path: ${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/Endurance-24h.apk
           if-no-files-found: error
           retention-days: 30
 
