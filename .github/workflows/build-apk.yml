@@ -96,3 +96,64 @@ jobs:
           KS="$RUNNER_TEMP/sideload.p12"
           printf '%s' "$SIDELOAD_KEYSTORE_B64" | tr -d ' \r\n\t' | base64 -d > "$KS" || true
           test -s "$KS" || { echo "::error::SIDELOAD_KEYSTORE_B64 está vacío o no es base64 válido."; exit 1; }
+          keytool -list -keystore "$KS" -storepass "$STOREPASS" -alias "$ALIAS" > /dev/null 2>&1 || { echo "::error::Contraseña o alias incorrectos en SIDELOAD_*."; exit 1; }
+          { echo "SIDELOAD_KEYSTORE_FILE=$KS"; echo "SIDELOAD_KEYSTORE_PASSWORD=$STOREPASS"; echo "SIDELOAD_KEY_ALIAS=$ALIAS"; echo "SIDELOAD_KEY_PASSWORD=$KEYPASS"; } >> "$GITHUB_ENV"
+          echo "Usando tu clave privada SIDELOAD_*"
+
+      - name: Compilar APK
+        run: gradle assembleDebug --stacktrace
+        working-directory: ${{ steps.proj.outputs.dir }}
+
+      # Encuentra el APK real, sin depender del nombre
+      - name: Localizar APK generado
+        id: apk
+        shell: bash
+        run: |
+          D="${{ steps.proj.outputs.dir }}/app/build/outputs"
+          echo "Archivos generados:"; find "$D" -type f 2>/dev/null | head -50 || true
+          APK="$(find "$D/apk" -name '*.apk' 2>/dev/null | head -n 1 || true)"
+          if [ -z "$APK" ]; then echo "::error::Gradle no generó ningún .apk (mira el paso Compilar APK)"; exit 1; fi
+          echo "APK encontrado: $APK"
+          echo "path=$APK" >> "$GITHUB_OUTPUT"
+
+      # No bloquea la subida si falla
+      - name: Comprobar firma del APK
+        continue-on-error: true
+        shell: bash
+        run: |
+          APK="${{ steps.apk.outputs.path }}"
+          AS="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
+          "$AS" verify --print-certs "$APK" | tee "$RUNNER_TEMP/cert.txt"
+          if grep -qi 'Android Debug' "$RUNNER_TEMP/cert.txt"; then
+            echo "::error::El APK salió con la clave debug de Android."; exit 1
+          fi
+          echo "Huella SHA-256 (debe ser SIEMPRE la misma):"; grep -i 'SHA-256' "$RUNNER_TEMP/cert.txt" | head -1
+
+      - name: Comprobar que existe el APK
+        continue-on-error: true
+        run: |
+          APK="${{ steps.apk.outputs.path }}"
+          ls -lh "$APK"
+          unzip -l "$APK" | grep -q 'assets/libs/three.min.js' || echo "::warning::three.min.js no está en el APK: el juego lo pedirá al CDN"
+
+      - name: Preparar carpeta de salida
+        shell: bash
+        run: |
+          mkdir -p salida
+          cp "${{ steps.apk.outputs.path }}" salida/ENDURANCE-ETERNAL.apk
+          ls -lh salida
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ENDURANCE-ETERNAL-apk
+          path: salida/ENDURANCE-ETERNAL.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      # Si algo falla, guarda los informes de Gradle
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ENDURANCE-ETERNAL-build-reports
+          path: ${{ steps.proj.outputs.dir }}/app/build/reports
+          if-no-files-found: ignore
