@@ -66,10 +66,12 @@ jobs:
             echo "dependencies { implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22') }" >> "$F"
           fi
 
+      # cache-disabled: la caché de Gradle quedó corrupta y rompía el build
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.11.1
           build-root-directory: ${{ steps.proj.outputs.dir }}
+          cache-disabled: true
 
       # Clave de firma FIJA del APK (app/sideload-pruebas.p12) o tus secretos SIDELOAD_*
       - name: Preparar clave de firma del APK
@@ -100,14 +102,30 @@ jobs:
           { echo "SIDELOAD_KEYSTORE_FILE=$KS"; echo "SIDELOAD_KEYSTORE_PASSWORD=$STOREPASS"; echo "SIDELOAD_KEY_ALIAS=$ALIAS"; echo "SIDELOAD_KEY_PASSWORD=$KEYPASS"; } >> "$GITHUB_ENV"
           echo "Usando tu clave privada SIDELOAD_*"
 
-      # Sin --stacktrace. Si falla, muestra el motivo en el log y en el Summary.
+      # Reintenta hasta 3 veces si Maven falla al descargar dependencias.
       - name: Compilar APK
         shell: bash
         working-directory: ${{ steps.proj.outputs.dir }}
         run: |
           set +e
-          gradle assembleDebug --console=plain > "$RUNNER_TEMP/gradle.log" 2>&1
-          CODE=$?
+          for i in 1 2 3; do
+            echo "=== Intento $i de 3 ==="
+            if [ "$i" -gt 1 ]; then
+              rm -rf "$HOME/.gradle/caches/modules-2"
+              EXTRA="--refresh-dependencies"
+            else
+              EXTRA=""
+            fi
+            gradle assembleDebug --console=plain $EXTRA > "$RUNNER_TEMP/gradle.log" 2>&1
+            CODE=$?
+            [ "$CODE" -eq 0 ] && break
+            if grep -qE "Could not (find|resolve|GET|HEAD)|Connection (reset|timed out)|Read timed out|Premature end" "$RUNNER_TEMP/gradle.log" && [ "$i" -lt 3 ]; then
+              echo "Fallo de descarga de dependencias; reintentando en 15 s..."
+              sleep 15
+            else
+              break
+            fi
+          done
           set -e
           if [ "$CODE" -ne 0 ]; then
             echo "===== MOTIVO DEL ERROR ====="
