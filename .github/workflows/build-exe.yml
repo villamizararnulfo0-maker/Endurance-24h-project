@@ -77,4 +77,4 @@ jobs:
         with:
           name: Endurance24h-exe
           path: ${{ steps.proj.outputs.dir }}/desktop/dist/*.exe
-          if-no-files-found:
+          retention-days: 30
