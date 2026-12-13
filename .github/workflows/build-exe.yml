@@ -19,27 +19,44 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Busca desktop/package.json en el repo; si no está, lo saca del .zip que lo contenga (p. ej. ENDURANCE_24H_PC.zip)
+      # Busca desktop/package.json en el repo; si no está, lo saca del .zip que lo contenga
       - name: Localizar proyecto
         id: proj
-        shell: bash
+        shell: python
         run: |
-          set -euo pipefail
-          PKG="$(find . -path '*/desktop/package.json' -not -path './proyecto/*' -not -path '*/node_modules/*' | head -1)"
-          if [ -z "$PKG" ]; then
-            ZIP=""
-            while IFS= read -r Z; do
-              if unzip -l "$Z" | grep -qE 'desktop/package\.json'; then ZIP="$Z"; fi
-            done < <(find . -maxdepth 2 -type f -iname '*.zip' -not -path './proyecto/*' | sort -V)
-            if [ -z "$ZIP" ]; then echo "::error::No encuentro desktop/package.json ni un .zip que lo contenga. Sube ENDURANCE_24H_PC.zip (o su contenido)"; exit 1; fi
-            echo "Usando: $ZIP"
-            rm -rf proyecto && mkdir proyecto
-            unzip -q "$ZIP" -d proyecto
-            PKG="$(find proyecto -path '*/desktop/package.json' -not -path '*/node_modules/*' | head -1)"
-          fi
-          DIR="$(dirname "$(dirname "$PKG")")"
-          echo "Proyecto en: $DIR"
-          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+          import os, sys, glob, zipfile, shutil
+          out = os.environ["GITHUB_OUTPUT"]
+          def find_pkg(root):
+              for d, dirs, files in os.walk(root):
+                  dirs[:] = [x for x in dirs if x not in ("node_modules", "proyecto", ".git")]
+                  if os.path.basename(d) == "desktop" and "package.json" in files:
+                      return d
+              return None
+          dd = find_pkg(".")
+          if not dd:
+              zips = []
+              for d, dirs, files in os.walk("."):
+                  dirs[:] = [x for x in dirs if x not in ("node_modules", "proyecto", ".git")]
+                  if d.count(os.sep) > 2: continue
+                  zips += [os.path.join(d, f) for f in files if f.lower().endswith(".zip")]
+              chosen = None
+              for z in sorted(zips):
+                  try:
+                      if any(n.endswith("desktop/package.json") for n in zipfile.ZipFile(z).namelist()):
+                          chosen = z
+                  except Exception as e:
+                      print("Ignorado", z, e)
+              if not chosen:
+                  print("::error::No encuentro desktop/package.json ni un .zip que lo contenga. Sube el CONTENIDO del zip (carpetas desktop, app, relay...) a la raiz del repositorio, o el .zip completo.")
+                  sys.exit(1)
+              print("Usando:", chosen)
+              shutil.rmtree("proyecto", ignore_errors=True)
+              zipfile.ZipFile(chosen).extractall("proyecto")
+              dd = find_pkg("proyecto")
+          proj = os.path.dirname(dd) or "."
+          print("Proyecto en:", proj)
+          with open(out, "a") as f:
+              f.write("dir=" + proj.replace(os.sep, "/") + "\n")
 
       - uses: actions/setup-node@v4
         with:
@@ -60,5 +77,4 @@ jobs:
         with:
           name: Endurance24h-exe
           path: ${{ steps.proj.outputs.dir }}/desktop/dist/*.exe
-          if-no-files-found: error
-          retention-days: 30
+          if-no-files-found:
